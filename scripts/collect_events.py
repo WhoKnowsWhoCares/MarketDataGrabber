@@ -280,6 +280,7 @@ def collect_expiries(ti: TInvestClient, inv: dict) -> list[list]:
 CBR_CAL_URL = "https://www.cbr.ru/dkp/cal_mp/"          # решения по ключевой ставке
 FOMC_URL = "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"  # из РФ — только через прокси
 MACRO_MANUAL = ROOT / "config" / "macro_manual.json"    # ручной конфиг (Росстат и пр.)
+MACRO_HISTORY_YEARS = 3     # глубина исторических дат решений (бэкфилл days_since_*)
 MONTHS_RU = {m: n for n, m in enumerate(
     "января февраля марта апреля мая июня июля августа сентября октября ноября декабря".split(), 1)}
 MONTHS_EN = {m: n for n, m in enumerate(
@@ -363,10 +364,12 @@ def _http_get(url: str, proxy: str | None = None, verify: bool = False) -> str:
 def collect_macro(settings=None, today: date | None = None) -> list[list]:
     """macro: решения по ставкам ЦБ РФ и FOMC (будущие годы = расписание,
     прошедшие = факты). Источники независимы: один упал — остальные собираются.
+    Историю берём за MACRO_HISTORY_YEARS назад (витрина mart_events_features
+    держит окно 600 дней — days_since_* без истории NULL).
     Росстат и прочее — через config/macro_manual.json (расписание сайта
     недоступно из сети; официальный fallback из SPEC — ручной конфиг)."""
     today = today or date.today()
-    years = {today.year, today.year + 1}
+    years = {today.year + i for i in range(-MACRO_HISTORY_YEARS, 2)}
     rows: list[list] = []
 
     try:

@@ -9,7 +9,7 @@ A personal market-data collection and analytics system built on the **T-Invest A
 ## Features
 
 - **Data collection** — minute candles (backfill from yearly archives + daily incremental), 6 years of daily candles, events (dividends, expiries, earnings, MOEX session calendar), fundamentals (54 fields: multiples, dividends, market cap)
-- **Storage** — ClickHouse: bronze (raw data, ReplacingMergeTree, idempotent) → the `mart_daily_metrics` gold mart (close, ret 1/5/20d, RSI14, ATR14, MA20/50, volume_ratio, gap_pct) + 5m/1h views
+- **Storage** — ClickHouse: bronze (raw data, ReplacingMergeTree, idempotent) → the `mart_daily_metrics` gold mart (close, ret 1/5/20d, RSI14, ATR14, MA20/50, volume_ratio, gap_pct), the `mart_events_features` mart (days to/since dividends, reports, expiries, CBR & FOMC rate decisions, point-in-time) + 5m/1h views
 - **Grafana dashboard** — 13 panels in 6 rows: data freshness, DQ, instrument state cards, trend+MA, volumes, RSI zones, events, multiples; instrument selector
 - **Telegram bot** — `/digest` (morning digest), `/status` (freshness), `/subscribe` (signal filters), ops/market notification split
 - **Signals** — 7 types: RSI extremes, volume spikes (×2), close↔MA20 crossovers, golden/death cross (MA20↔MA50); delivery to subscribers with per-user filters + chart annotations

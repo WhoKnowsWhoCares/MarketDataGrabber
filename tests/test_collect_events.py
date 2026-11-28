@@ -218,6 +218,8 @@ def test_collect_macro_merges_sources_and_survives_failure(tmp_path):
     assert ("macro:ru:cbr", date(2027, 2, 12)) in kinds
     assert ("macro:ru:rosstat", date(2026, 12, 11)) in kinds
     assert not any(uid == "macro:us:fomc" for uid, _ in kinds)  # FOMC упал — WARN, не crash
+    # бэкфилл истории: 2024 попадает в окно MACRO_HISTORY_YEARS от today=2026
+    assert ("macro:ru:cbr", date(2024, 2, 10)) in kinds
     # время объявления в payload у ЦБ
     cbr_payload = json.loads([r for r in rows if r[1] == "macro:ru:cbr"][0][-1])
     assert cbr_payload["announce_time_msk"] == "13:30"
