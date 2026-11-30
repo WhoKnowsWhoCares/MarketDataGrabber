@@ -96,6 +96,7 @@ src/mdgrabber/     пакет: config, ch (ClickHouse), tinvest (API), notify (T
 scripts/           сбор, бэкофилл, марты, сигналы, watchdog, дайджест, smoke-проверки
 transforms/        SQL-витрины + run_dq.py
 notebooks/         Jupyter-ноутбуки поверх ClickHouse (витрины, события): `notebooks/data_overview.ipynb`
+analytics/         аналитические скрипты: `build_ml_mart.py` (ML-витрина `mart_ml_features`)
 db/                schema.sql, ro_user.sql, apply-скрипты
 grafana/           provisioning datasource + дашборд (как код)
 deploy/            crontab.mdg + install_cron.sh

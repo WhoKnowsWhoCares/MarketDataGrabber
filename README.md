@@ -96,6 +96,7 @@ src/mdgrabber/     package: config, ch (ClickHouse), tinvest (API), notify (Tele
 scripts/           collection, backfill, marts, signals, watchdog, digest, smoke checks
 transforms/        SQL marts + run_dq.py
 notebooks/         Jupyter notebooks over ClickHouse (marts, events): `notebooks/data_overview.ipynb`
+analytics/         ad-hoc analytics scripts: `build_ml_mart.py` (ML feature mart `mart_ml_features`)
 db/                schema.sql, ro_user.sql, apply scripts
 grafana/           datasource provisioning + dashboard as code
 deploy/            crontab.mdg + install_cron.sh
