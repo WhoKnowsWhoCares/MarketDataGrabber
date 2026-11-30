@@ -17,6 +17,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
+notebook = ["pandas>=2", "notebook>=7", "matplotlib>=3"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
