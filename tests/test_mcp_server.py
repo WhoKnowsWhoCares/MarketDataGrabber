@@ -14,6 +14,7 @@ UIDS = {
     "IMOEXF": "5bcff194-f10d-4314-b9ee-56b7fdb344fd",
     "IBZ6": "14d97146-1f46-435b-984f-3d4594a5183c",
     "IBH7": "c734a0ef-b3bb-4c6e-b2d9-1bc452acb6cb",
+    "SFH7": "9a5668b1-c018-4f15-94c4-9bf9a3714ccd",
 }
 VALID_KEY = "mdg_test_key_12345"
 

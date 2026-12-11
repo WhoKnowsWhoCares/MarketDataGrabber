@@ -36,5 +36,11 @@
     "uid": "c734a0ef-b3bb-4c6e-b2d9-1bc452acb6cb",
     "figi": "FIBIT0327000",
     "class_code": "SPBFUT"
+  },
+  "SFH7": {
+    "type": "future",
+    "uid": "9a5668b1-c018-4f15-94c4-9bf9a3714ccd",
+    "figi": "FSPYF0327000",
+    "class_code": "SPBFUT"
   }
 }
