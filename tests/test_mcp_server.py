@@ -13,6 +13,7 @@ UIDS = {
     "CNYRUBF": "c300543d-aa18-4249-b110-615409dde036",
     "IMOEXF": "5bcff194-f10d-4314-b9ee-56b7fdb344fd",
     "IBZ6": "14d97146-1f46-435b-984f-3d4594a5183c",
+    "IBH7": "c734a0ef-b3bb-4c6e-b2d9-1bc452acb6cb",
 }
 VALID_KEY = "mdg_test_key_12345"
 
@@ -48,7 +49,7 @@ def valid_key(monkeypatch):
 
 def test_list_instruments_structure():
     rows = mcp_tools.list_instruments(MagicMock())
-    assert len(rows) == 5
+    assert len(rows) == len(UIDS)
     for r in rows:
         assert set(r) == {"ticker", "uid", "figi", "asset_uid"}
         assert isinstance(r["ticker"], str) and r["ticker"]
