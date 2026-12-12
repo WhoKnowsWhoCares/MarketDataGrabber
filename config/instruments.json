@@ -25,12 +25,6 @@
     "figi": "FUTIMOEXF000",
     "class_code": "SPBFUT"
   },
-  "IBZ6": {
-    "type": "future",
-    "uid": "14d97146-1f46-435b-984f-3d4594a5183c",
-    "figi": "FIBIT1226000",
-    "class_code": "SPBFUT"
-  },
   "IBH7": {
     "type": "future",
     "uid": "c734a0ef-b3bb-4c6e-b2d9-1bc452acb6cb",

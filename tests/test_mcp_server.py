@@ -12,7 +12,6 @@ UIDS = {
     "GAZP": "962e2a95-02a9-4171-abd7-aa198dbe643a",
     "CNYRUBF": "c300543d-aa18-4249-b110-615409dde036",
     "IMOEXF": "5bcff194-f10d-4314-b9ee-56b7fdb344fd",
-    "IBZ6": "14d97146-1f46-435b-984f-3d4594a5183c",
     "IBH7": "c734a0ef-b3bb-4c6e-b2d9-1bc452acb6cb",
     "SFH7": "9a5668b1-c018-4f15-94c4-9bf9a3714ccd",
 }
