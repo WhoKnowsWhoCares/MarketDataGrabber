@@ -1,3 +1,6 @@
+# ML-предсказания baseline-модели (артефакты запусков, не код)
+workspace/
+
 # Byte-compiled / optimized / DLL files
 __pycache__/
 *.py[codz]
