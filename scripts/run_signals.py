@@ -37,6 +37,7 @@ from mdgrabber.notify import send_telegram  # noqa: E402
 from mdgrabber.signals import (  # noqa: E402
     calibration,
     detect_signals,
+    detect_level_signals,
     mark_sent,
     persist_new,
     fetch_unsent,
@@ -296,6 +297,7 @@ def main(argv: list[str] | None = None) -> int:
 
     instruments = load_instruments(ROOT / "config" / "instruments.json")
     signals = detect_signals(client, instruments)
+    signals += detect_level_signals(client, instruments)
 
     if args.force:
         persist_new(client, signals)  # новые сохраняем, дедуп рассылки игнорируем

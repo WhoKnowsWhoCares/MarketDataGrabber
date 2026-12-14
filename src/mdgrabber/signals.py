@@ -1,6 +1,6 @@
 """Движок сигналов (P4.1): детекция по gold-витрине + дедуп в market_data_aux.signals.
 
-7 типов сигналов:
+Типы сигналов:
     rsi_overbought  — rsi14 >= 70 (последний бар)
     rsi_oversold    — rsi14 <= 30
     volume_spike    — volume_ratio >= 2.0
@@ -8,16 +8,23 @@
     ma_cross_down   — вчера close > MA20, сегодня close <= MA20
     golden_cross    — вчера MA20 < MA50, сегодня MA20 >= MA50
     death_cross     — вчера MA20 > MA50, сегодня MA20 <= MA50
+    level_touch     — цена протестировала уровень rank-1 из mart_sr_levels
+                      (low/high в полосе ±0.5% от уровня, пробоя нет)
+    level_break     — close пересёк уровень rank-1 (пробой вверх/вниз)
+    poc_cross       — close пересёк POC (point of control)
 """
 from __future__ import annotations
 
 GOLD_TABLE = "market_data_gold.mart_daily_metrics"
+LEVELS_TABLE = "market_data_gold.mart_sr_levels"
+CANDLES_TABLE = "market_data.candles_1d"
 SIGNALS_TABLE = "market_data_aux.signals"
 
 RSI_OVERBOUGHT = 70.0
 RSI_OVERSOLD = 30.0
 VOLUME_SPIKE_RATIO = 2.0
 DEDUP_WINDOW_DAYS = 30
+LEVEL_TOUCH_TOL = 0.005  # полоса касания уровня, ±0.5%
 
 # Калибровка по бэктесту 2026-10-29 (6 лет, 2774 сигнала, win-rate 5d / avg 5d):
 # ma_cross_up 57.1%/+0.49%; death_cross 43.2%/-1.15% (avg20d -3.11%); ma_cross_down -0.28%;
@@ -27,6 +34,9 @@ SIGNAL_CALIBRATION = {
     "death_cross":    {"deliver": True,  "importance": 3},
     "ma_cross_down":  {"deliver": True,  "importance": 1},
     "rsi_oversold":   {"deliver": True,  "importance": 1},
+    "level_touch":    {"deliver": True,  "importance": 1},
+    "level_break":    {"deliver": True,  "importance": 2},
+    "poc_cross":      {"deliver": True,  "importance": 2},
     "rsi_overbought": {"deliver": False, "importance": 0},
     "golden_cross":   {"deliver": False, "importance": 0},
     "volume_spike":   {"deliver": False, "importance": 0},
@@ -100,6 +110,92 @@ def detect_signals(
         if len(bars) >= 2:
             prev = bars[-2]
             _detect_crosses(uid, ticker, prev, last, date_str, signals)
+
+    return signals
+
+
+def detect_level_signals(client, instruments: dict[str, str]) -> list[dict]:
+    """Уровневые сигналы по mart_sr_levels + свечам candles_1d (rank-1 + POC).
+
+    touch: low/high последнего бара попал в полосу ±0.5% от уровня, пробоя нет.
+    break: close пересёк уровень (prev по одну сторону, close по другую).
+    poc_cross: close пересёк POC в любую сторону.
+    """
+    if not instruments:
+        return []
+    uids = ", ".join(_q(uid) for uid in instruments)
+
+    levels: dict[str, list[tuple[str, float]]] = {}
+    for row in client.query(
+        f"""
+        SELECT instrument_uid, side, level
+        FROM {LEVELS_TABLE} FINAL
+        WHERE instrument_uid IN ({uids})
+        """
+    ).named_results():
+        if "side" not in row or "level" not in row:  # моки/неполные строки
+            continue
+        levels.setdefault(row["instrument_uid"], []).append((row["side"], row["level"]))
+
+    candles: dict[str, list[dict]] = {}
+    rows = client.query(
+        f"""
+        SELECT instrument_uid, bar_date, high, low, close
+        FROM {CANDLES_TABLE}
+        WHERE instrument_uid IN ({uids})
+        ORDER BY instrument_uid, bar_date DESC
+        LIMIT 2 BY instrument_uid
+        """
+    ).named_results()
+    for row in rows:
+        candles.setdefault(row["instrument_uid"], []).append(row)
+
+    signals: list[dict] = []
+    for uid, bars in candles.items():
+        ticker = instruments.get(uid, uid)
+        bars.sort(key=lambda r: r["bar_date"])
+        last = bars[-1]
+        date_str = str(last["bar_date"])
+        prev = bars[-2] if len(bars) >= 2 else None
+        tol = LEVEL_TOUCH_TOL
+
+        for side, level in levels.get(uid, []):
+            if side == "poc":
+                continue
+            if prev is not None:
+                prev_below = prev["close"] < level
+                prev_above = prev["close"] > level
+                if prev_below and last["close"] >= level:
+                    signals.append(_make(uid, ticker, "level_break", date_str, level,
+                                         f"💥 {ticker}: пробой уровня {level:.4g} вверх"))
+                    continue
+                if prev_above and last["close"] < level:
+                    signals.append(_make(uid, ticker, "level_break", date_str, level,
+                                         f"🩸 {ticker}: пробой уровня {level:.4g} вниз"))
+                    continue
+            if side == "support":
+                touched = last["low"] <= level * (1 + tol) and last["low"] >= level * (1 - tol) \
+                    and last["close"] >= level * (1 - tol)
+                if touched:
+                    dist = (last["low"] / level - 1) * 100
+                    signals.append(_make(uid, ticker, "level_touch", date_str, level,
+                                         f"🟢 {ticker}: тест поддержки {level:.4g} ({dist:+.1f}%)"))
+            else:  # resistance
+                touched = last["high"] >= level * (1 - tol) and last["high"] <= level * (1 + tol) \
+                    and last["close"] <= level * (1 + tol)
+                if touched:
+                    dist = (last["high"] / level - 1) * 100
+                    signals.append(_make(uid, ticker, "level_touch", date_str, level,
+                                         f"🔴 {ticker}: тест сопротивления {level:.4g} ({dist:+.1f}%)"))
+
+        poc = next((lv for s, lv in levels.get(uid, []) if s == "poc"), None)
+        if poc and prev is not None:
+            if prev["close"] < poc <= last["close"]:
+                signals.append(_make(uid, ticker, "poc_cross", date_str, poc,
+                                     f"🟡 {ticker}: close пробил POC {poc:.4g} вверх"))
+            elif prev["close"] > poc >= last["close"]:
+                signals.append(_make(uid, ticker, "poc_cross", date_str, poc,
+                                     f"🟠 {ticker}: close пробил POC {poc:.4g} вниз"))
 
     return signals
 

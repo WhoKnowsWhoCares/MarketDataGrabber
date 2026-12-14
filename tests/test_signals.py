@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "src"))
 
-from mdgrabber.signals import detect_signals, mark_sent, persist_new  # noqa: E402
+from mdgrabber.signals import detect_signals, detect_level_signals, mark_sent, persist_new  # noqa: E402
 
 UID = "uid-1"
 TICKER = "SBER"
@@ -58,6 +58,105 @@ def _detect(rows: list[dict]) -> list[dict]:
 
 def _types(signals: list[dict]) -> set[str]:
     return {s["signal_type"] for s in signals}
+
+
+# ---------- уровень: touch / break / poc ----------
+
+class FakeMultiClient:
+    """Мок: query отдаёт строки по содержимому SQL (уровни или свечи)."""
+
+    def __init__(self, levels: list[dict], candles: list[dict]):
+        self.levels = levels
+        self.candles = candles
+
+    def query(self, sql: str):
+        rows = self.levels if "mart_sr_levels" in sql else self.candles
+        return FakeResult(rows)
+
+
+def _lvl(side: str, level: float, uid: str = UID) -> dict:
+    return {"instrument_uid": uid, "side": side, "level": level}
+
+
+def _candle(bar_date, high: float, low: float, close: float, uid: str = UID) -> dict:
+    return {"instrument_uid": uid, "bar_date": bar_date, "high": high, "low": low, "close": close}
+
+
+def _detect_levels(levels: list[dict], candles: list[dict]) -> list[dict]:
+    client = FakeMultiClient(levels, candles)
+    return detect_level_signals(client, {UID: TICKER})
+
+
+def test_level_touch_support():
+    # поддержка 274: low ткнул в полосу ±0.5%, close удержался выше
+    candles = [_candle(date(2026, 12, 10), 280.0, 277.0, 278.09),
+               _candle(date(2026, 12, 11), 279.0, 274.9, 276.64)]
+    signals = _detect_levels([_lvl("support", 274.31)], candles)
+    assert _types(signals) == {"level_touch"}
+    assert signals[0]["value"] == 274.31
+
+
+def test_level_touch_resistance():
+    candles = [_candle(date(2026, 12, 10), 288.0, 285.0, 286.0),
+               _candle(date(2026, 12, 11), 290.4, 287.0, 289.0)]
+    signals = _detect_levels([_lvl("resistance", 289.77)], candles)
+    assert _types(signals) == {"level_touch"}
+
+
+def test_level_break_down():
+    # вчера close выше уровня, сегодня ниже — пробой, touch не генерится
+    candles = [_candle(date(2026, 12, 10), 280.0, 276.0, 277.0),
+               _candle(date(2026, 12, 11), 276.5, 270.0, 271.0)]
+    signals = _detect_levels([_lvl("support", 274.31)], candles)
+    assert _types(signals) == {"level_break"}
+    assert "вниз" in signals[0]["message"]
+
+
+def test_level_break_up_suppresses_touch():
+    # close пробил сопротивление вверх — level_break, touch не дублируется
+    candles = [_candle(date(2026, 12, 10), 288.0, 285.0, 286.0),
+               _candle(date(2026, 12, 11), 293.0, 286.5, 292.0)]
+    signals = _detect_levels([_lvl("resistance", 289.77)], candles)
+    assert _types(signals) == {"level_break"}
+    assert "вверх" in signals[0]["message"]
+
+
+def test_far_move_is_neither_touch_nor_break():
+    # вчера close уже был ниже уровня, сегодня low провалился глубоко:
+    # ни touch (low вне полосы), ни break (пересечения нет)
+    candles = [_candle(date(2026, 12, 10), 276.0, 270.0, 273.0),
+               _candle(date(2026, 12, 11), 276.0, 260.0, 262.0)]
+    signals = _detect_levels([_lvl("support", 274.31)], candles)
+    assert signals == []
+
+
+def test_gap_through_level_is_break():
+    # close пересёк уровень вниз между сессиями — именно level_break
+    candles = [_candle(date(2026, 12, 10), 280.0, 276.0, 277.0),
+               _candle(date(2026, 12, 11), 276.0, 260.0, 262.0)]
+    signals = _detect_levels([_lvl("support", 274.31)], candles)
+    assert _types(signals) == {"level_break"}
+
+
+def test_poc_cross_up():
+    candles = [_candle(date(2026, 12, 10), 285.0, 280.0, 281.0),
+               _candle(date(2026, 12, 11), 289.0, 284.0, 287.0)]
+    signals = _detect_levels([_lvl("poc", 286.83)], candles)
+    assert _types(signals) == {"poc_cross"}
+    assert "вверх" in signals[0]["message"]
+
+
+def test_no_levels_no_signals():
+    candles = [_candle(date(2026, 12, 10), 280.0, 276.0, 277.0),
+               _candle(date(2026, 12, 11), 279.0, 274.9, 276.64)]
+    assert _detect_levels([], candles) == []
+
+
+def test_new_level_types_are_calibrated_for_delivery():
+    from mdgrabber.signals import calibration
+    assert calibration("level_touch")["deliver"] is True
+    assert calibration("level_break")["deliver"] is True
+    assert calibration("poc_cross")["deliver"] is True
 
 
 # ---------- RSI ----------

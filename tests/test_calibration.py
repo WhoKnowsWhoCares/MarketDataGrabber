@@ -95,8 +95,10 @@ def test_detection_still_returns_all_7_types(signal_type):
     assert [s["signal_type"] for s in signals] == [signal_type]
 
 
-def test_calibration_covers_all_7_types():
-    assert set(SIGNAL_CALIBRATION) == set(PATTERNS)
+def test_calibration_covers_all_detectable_types():
+    # PATTERNS — 7 типов detect_signals; уровневые типы детектятся отдельно
+    assert set(PATTERNS) <= set(SIGNAL_CALIBRATION)
+    assert {"level_touch", "level_break", "poc_cross"} <= set(SIGNAL_CALIBRATION)
 
 
 # ---------- importance в сигнал-дикт ----------
@@ -118,9 +120,10 @@ def test_calibration_unknown_type_defaults_to_no_delivery():
     assert calibration("nonexistent_type") == {"deliver": False, "importance": 0}
 
 
-def test_exactly_4_types_deliverable():
+def test_exactly_7_types_deliverable():
     delivered = {t for t, c in SIGNAL_CALIBRATION.items() if c["deliver"]}
-    assert delivered == {"ma_cross_up", "death_cross", "ma_cross_down", "rsi_oversold"}
+    assert delivered == {"ma_cross_up", "death_cross", "ma_cross_down", "rsi_oversold",
+                         "level_touch", "level_break", "poc_cross"}
 
 
 # ---------- фильтр калибровки ----------
