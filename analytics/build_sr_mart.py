@@ -50,14 +50,19 @@ CREATE TABLE IF NOT EXISTS {TABLE}
     touches        UInt32,
     last_touch     Date,
     distance_pct   Float64,
+    ratio          Float64 DEFAULT 0,
     computed_at    DateTime('UTC') DEFAULT now()
 )
 ENGINE = ReplacingMergeTree(computed_at)
 ORDER BY (instrument_uid, side, rank)
 """
 
+# ratio > 0 — фибо-уровень (доля коррекции/расширения от свинга);
+# pivot/POC-строки имеют ratio = 0.
+FIB_ALTER = f"ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS ratio Float64 DEFAULT 0"
+
 COLUMNS = """(
-    instrument_uid, side, rank, level, touches, last_touch, distance_pct
+    instrument_uid, side, rank, level, touches, last_touch, distance_pct, ratio
 )"""
 
 
@@ -88,17 +93,23 @@ def record_run(client, started_at: datetime, status: str, rows: int) -> None:
 
 
 def rows_for(uid: str, d1: pd.DataFrame, dm: pd.DataFrame, batch_ts: datetime) -> list[tuple]:
-    """7 строк: POC + топ-N сопротивлений + топ-N поддержек (по weight)."""
+    """POC + топ-N сопротивлений/поддержек (пивоты) + все фибо-уровни."""
     r = sr.levels_for(uid, d1, dm)
     px = r["price"]
     out = []
     if r["poc_3m"]:
         out.append((uid, "poc", 0, float(r["poc_3m"]), 0,
-                    batch_ts.date(), round((r["poc_3m"] / px - 1) * 100, 3)))
+                    batch_ts.date(), round((r["poc_3m"] / px - 1) * 100, 3), 0.0))
     for side, key in (("resistance", "resistance"), ("support", "support")):
         for i, lv in enumerate(r[key][:TOP_N], start=1):
             out.append((uid, side, i, float(lv["level"]), int(lv["touches"]),
-                        lv["last"], round((lv["level"] / px - 1) * 100, 3)))
+                        lv["last"], round((lv["level"] / px - 1) * 100, 3), 0.0))
+    # фибо: rank 10.. — после пивотов; side — по положению к текущей цене
+    for i, fl in enumerate(r.get("fib", []), start=10):
+        side = "resistance" if fl["level"] > px else "support"
+        out.append((uid, side, i, float(fl["level"]), 0,
+                    batch_ts.date(), round((fl["level"] / px - 1) * 100, 3),
+                    float(fl["ratio"])))
     return out
 
 
@@ -116,11 +127,14 @@ def main() -> int:
         rows.extend(rows_for(uid, d1, dm, batch_ts))
 
     data = pd.DataFrame(rows, columns=[
-        "instrument_uid", "side", "rank", "level", "touches", "last_touch", "distance_pct"])
+        "instrument_uid", "side", "rank", "level", "touches", "last_touch",
+        "distance_pct", "ratio"])
     data["last_touch"] = pd.to_datetime(data["last_touch"]).dt.date
+    client.command(DDL)
+    client.command(FIB_ALTER)  # миграция живой таблицы без пересоздания
     client.insert(TABLE, data,
                   column_names=["instrument_uid", "side", "rank", "level",
-                                "touches", "last_touch", "distance_pct"])
+                                "touches", "last_touch", "distance_pct", "ratio"])
 
     # снапшот: убираем строки прошлых прогонов (sync — потребители видят сразу)
     client.command(

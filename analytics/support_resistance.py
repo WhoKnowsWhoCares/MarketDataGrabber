@@ -28,6 +28,8 @@ sys.path.insert(0, str(ROOT / "src"))
 PIVOT_W = 5          # окно фрактала ±5 торговых дней
 CLUSTER_PCT = 0.01   # пивоты ближе 1% сливаются в один уровень
 TOP_LEVELS = 4       # сколько уровней показывать с каждой стороны
+FIB_RETRACEMENTS = [0.236, 0.382, 0.5, 0.618, 0.786]
+FIB_EXTENSIONS = [1.272, 1.618]
 
 
 def load() -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -108,6 +110,33 @@ def poc_1m(dm: pd.DataFrame, uid: str) -> float | None:
                  if False else (g.assign(b=b).groupby("b")["volume"].sum().idxmax()))
 
 
+def fib_levels(g: pd.DataFrame) -> list[dict]:
+    """Фибо-сетка от глобального свинга окна (252 дня).
+
+    Свинг: min(low) и max(high) окна; направление — по порядку дат.
+    Ретрейсменты: уровни коррекции хода D = |H-L|; расширения — проекция
+    хода за его границу (1.272, 1.618). Возвращает [{level, ratio}].
+    """
+    gp = g.iloc[-252:]
+    if len(gp) < 60:
+        return []
+    hi_row = gp.loc[gp["high"].idxmax()]
+    lo_row = gp.loc[gp["low"].idxmin()]
+    hi, lo = float(hi_row["high"]), float(lo_row["low"])
+    if hi <= lo:
+        return []
+    swing = hi - lo
+    uptrend = hi_row["bar_date"] >= lo_row["bar_date"]
+    out = []
+    for r in FIB_RETRACEMENTS:
+        level = (hi - swing * r) if uptrend else (lo + swing * r)
+        out.append({"level": float(level), "ratio": r})
+    for e in FIB_EXTENSIONS:
+        level = (lo + swing * e) if uptrend else (hi - swing * e)
+        out.append({"level": float(level), "ratio": e})
+    return out
+
+
 def levels_for(uid: str, d1: pd.DataFrame, dm: pd.DataFrame) -> dict:
     g = d1[d1["instrument_uid"] == uid].reset_index(drop=True)
     px = float(g["close"].iloc[-1])
@@ -128,6 +157,7 @@ def levels_for(uid: str, d1: pd.DataFrame, dm: pd.DataFrame) -> dict:
     return {
         "price": px, "atr14": atr, "poc_3m": poc,
         "hi_52w": hi52, "lo_52w": lo52,
+        "fib": fib_levels(g),
         "resistance": res[["level", "touches", "last", "kind"]].to_dict("records"),
         "support": sup[["level", "touches", "last", "kind"]].to_dict("records"),
     }

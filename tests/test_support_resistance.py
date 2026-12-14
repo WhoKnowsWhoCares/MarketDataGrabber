@@ -82,6 +82,44 @@ class TestCluster:
         assert w_old < w_new
 
 
+class TestFibLevels:
+    def _uptrend_df(self) -> pd.DataFrame:
+        """Рост с 100 до 200 за год (по high), low = close-1 стиль _df."""
+        n = 130
+        closes = [100 + i * (100 / n) for i in range(n)]
+        return _df(closes)
+
+    def test_uptrend_retracement_levels(self):
+        from analytics.support_resistance import fib_levels
+        g = self._uptrend_df()
+        fibs = {fl["ratio"]: fl["level"] for fl in fib_levels(g)}
+        # свинг ~ 99..201 (с учётом high=close+1): проверяем формулу от фактических H/L
+        hi = g["high"].max()
+        lo = g["low"].min()
+        assert abs(fibs[0.618] - (hi - (hi - lo) * 0.618)) < 0.01
+        assert abs(fibs[0.5] - (hi - (hi - lo) * 0.5)) < 0.01
+        # коррекции: в ап-тренде уровни убывают с ростом доли коррекции
+        assert fibs[0.236] > fibs[0.382] > fibs[0.618] > fibs[0.786]
+        assert max(fibs[1.272], fibs[1.618]) > hi
+
+    def test_downtrend_mirrors_levels(self):
+        from analytics.support_resistance import fib_levels
+        n = 130
+        closes = [200 - i * (100 / n) for i in range(n)]
+        g = _df(closes)
+        fibs = fib_levels(g)
+        hi, lo = g["high"].max(), g["low"].min()
+        by_ratio = {fl["ratio"]: fl["level"] for fl in fibs}
+        assert abs(by_ratio[0.618] - (lo + (hi - lo) * 0.618)) < 0.01
+        # расширения вниз — ниже лоу
+        assert max(by_ratio[1.272], by_ratio[1.618]) < lo
+
+    def test_short_series_returns_empty(self):
+        from analytics.support_resistance import fib_levels
+        g = _df([100.0] * 30)  # < 60 дней — недостаточно истории
+        assert fib_levels(g) == []
+
+
 class TestQuintileSpread:
     def test_positive_when_top_beats_bottom(self):
         import numpy as np
