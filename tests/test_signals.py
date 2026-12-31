@@ -113,11 +113,12 @@ def test_level_break_down():
 
 
 def test_level_break_up_suppresses_touch():
-    # close пробил сопротивление вверх — level_break, touch не дублируется
+    # close пробил сопротивление вверх — level_break_up (не доставляется),
+    # touch не дублируется
     candles = [_candle(date(2026, 12, 10), 288.0, 285.0, 286.0),
                _candle(date(2026, 12, 11), 293.0, 286.5, 292.0)]
     signals = _detect_levels([_lvl("resistance", 289.77)], candles)
-    assert _types(signals) == {"level_break"}
+    assert _types(signals) == {"level_break_up"}
     assert "вверх" in signals[0]["message"]
 
 
@@ -154,8 +155,9 @@ def test_no_levels_no_signals():
 
 def test_new_level_types_are_calibrated_for_delivery():
     from mdgrabber.signals import calibration
-    assert calibration("level_touch")["deliver"] is True
-    assert calibration("level_break")["deliver"] is True
+    assert calibration("level_touch")["deliver"] is False      # шум (ивент-стат 12-31)
+    assert calibration("level_break")["deliver"] is True       # пробой поддержки вниз
+    assert calibration("level_break_up")["deliver"] is False   # пробой вверх — ~0 дрейфа
     assert calibration("poc_cross")["deliver"] is True
 
 

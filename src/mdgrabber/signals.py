@@ -9,8 +9,9 @@
     golden_cross    — вчера MA20 < MA50, сегодня MA20 >= MA50
     death_cross     — вчера MA20 > MA50, сегодня MA20 <= MA50
     level_touch     — цена протестировала уровень rank-1 из mart_sr_levels
-                      (low/high в полосе ±0.5% от уровня, пробоя нет)
-    level_break     — close пересёк уровень rank-1 (пробой вверх/вниз)
+                      (low/high в полосе ±0.5% от уровня, пробоя нет) — НЕ доставляется
+    level_break     — close пробил ПОДДЕРЖКУ вниз (rank-1)
+    level_break_up  — close пробил сопротивление вверх — НЕ доставляется
     poc_cross       — close пересёк POC (point of control)
 """
 from __future__ import annotations
@@ -29,13 +30,17 @@ LEVEL_TOUCH_TOL = 0.005  # полоса касания уровня, ±0.5%
 # Калибровка по бэктесту 2026-10-29 (6 лет, 2774 сигнала, win-rate 5d / avg 5d):
 # ma_cross_up 57.1%/+0.49%; death_cross 43.2%/-1.15% (avg20d -3.11%); ma_cross_down -0.28%;
 # rsi_oversold 51.1%/+0.41%; rsi_overbought +0.37%/+1.04% 20d (моментум); golden_cross -0.64%; volume_spike -0.36%.
+# Уровни, ивент-стат 2026-12-31 (6 лет дневок): отскок от уровня ~ монетка
+# (47-50%), level_touch — шум; пробой поддержки вниз — mean fwd 5d -0.29%
+# (единственный стабильный дрейф), пробой сопротивления вверх — ~0.
 SIGNAL_CALIBRATION = {
     "ma_cross_up":    {"deliver": True,  "importance": 2},
     "death_cross":    {"deliver": True,  "importance": 3},
     "ma_cross_down":  {"deliver": True,  "importance": 1},
     "rsi_oversold":   {"deliver": True,  "importance": 1},
-    "level_touch":    {"deliver": True,  "importance": 1},
-    "level_break":    {"deliver": True,  "importance": 2},
+    "level_touch":    {"deliver": False, "importance": 0},
+    "level_break":    {"deliver": True,  "importance": 2},   # только пробой ПОДДЕРЖКИ вниз
+    "level_break_up": {"deliver": False, "importance": 0},   # пробой сопротивления вверх
     "poc_cross":      {"deliver": True,  "importance": 2},
     "rsi_overbought": {"deliver": False, "importance": 0},
     "golden_cross":   {"deliver": False, "importance": 0},
@@ -130,7 +135,7 @@ def detect_level_signals(client, instruments: dict[str, str]) -> list[dict]:
         f"""
         SELECT instrument_uid, side, level
         FROM {LEVELS_TABLE} FINAL
-        WHERE instrument_uid IN ({uids})
+        WHERE instrument_uid IN ({uids}) AND rank <= 1
         """
     ).named_results():
         if "side" not in row or "level" not in row:  # моки/неполные строки
@@ -166,7 +171,7 @@ def detect_level_signals(client, instruments: dict[str, str]) -> list[dict]:
                 prev_below = prev["close"] < level
                 prev_above = prev["close"] > level
                 if prev_below and last["close"] >= level:
-                    signals.append(_make(uid, ticker, "level_break", date_str, level,
+                    signals.append(_make(uid, ticker, "level_break_up", date_str, level,
                                          f"💥 {ticker}: пробой уровня {level:.4g} вверх"))
                     continue
                 if prev_above and last["close"] < level:

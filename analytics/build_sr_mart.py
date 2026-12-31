@@ -44,13 +44,15 @@ DDL = f"""
 CREATE TABLE IF NOT EXISTS {TABLE}
 (
     instrument_uid LowCardinality(String),
-    side           Enum8('support' = 1, 'resistance' = 2, 'poc' = 3),
+    side           Enum8('support' = 1, 'resistance' = 2, 'poc' = 3,
+                         'trend_sup' = 4, 'trend_res' = 5),
     rank           UInt8,
     level          Float64,
     touches        UInt32,
     last_touch     Date,
     distance_pct   Float64,
     ratio          Float64 DEFAULT 0,
+    slope          Float64 DEFAULT 0,
     computed_at    DateTime('UTC') DEFAULT now()
 )
 ENGINE = ReplacingMergeTree(computed_at)
@@ -58,11 +60,17 @@ ORDER BY (instrument_uid, side, rank)
 """
 
 # ratio > 0 — фибо-уровень (доля коррекции/расширения от свинга);
-# pivot/POC-строки имеют ratio = 0.
+# pivot/POC-строки имеют ratio = 0. Трендовые: slope = цена/календарный день,
+# level = значение линии на последнем баре, last_touch = дата свежего пивота.
 FIB_ALTER = f"ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS ratio Float64 DEFAULT 0"
+SLOPE_ALTER = f"ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS slope Float64 DEFAULT 0"
+# расширение Enum8 side трендовыми сторонами (идемпотентно)
+SIDE_ALTER = (f"ALTER TABLE {TABLE} MODIFY COLUMN side "
+              "Enum8('support' = 1, 'resistance' = 2, 'poc' = 3, "
+              "'trend_sup' = 4, 'trend_res' = 5)")
 
 COLUMNS = """(
-    instrument_uid, side, rank, level, touches, last_touch, distance_pct, ratio
+    instrument_uid, side, rank, level, touches, last_touch, distance_pct, ratio, slope
 )"""
 
 
@@ -93,23 +101,31 @@ def record_run(client, started_at: datetime, status: str, rows: int) -> None:
 
 
 def rows_for(uid: str, d1: pd.DataFrame, dm: pd.DataFrame, batch_ts: datetime) -> list[tuple]:
-    """POC + топ-N сопротивлений/поддержек (пивоты) + все фибо-уровни."""
+    """POC + ключевой уровень с каждой стороны (старый непробитый) + фибо + трендовые."""
     r = sr.levels_for(uid, d1, dm)
     px = r["price"]
     out = []
     if r["poc_3m"]:
         out.append((uid, "poc", 0, float(r["poc_3m"]), 0,
-                    batch_ts.date(), round((r["poc_3m"] / px - 1) * 100, 3), 0.0))
+                    batch_ts.date(), round((r["poc_3m"] / px - 1) * 100, 3), 0.0, 0.0))
     for side, key in (("resistance", "resistance"), ("support", "support")):
         for i, lv in enumerate(r[key][:TOP_N], start=1):
             out.append((uid, side, i, float(lv["level"]), int(lv["touches"]),
-                        lv["last"], round((lv["level"] / px - 1) * 100, 3), 0.0))
-    # фибо: rank 10.. — после пивотов; side — по положению к текущей цене
+                        lv["last"], round((lv["level"] / px - 1) * 100, 3), 0.0, 0.0))
+    # фибо: rank 10.. — после ключевых уровней; side — по положению к текущей цене
     for i, fl in enumerate(r.get("fib", []), start=10):
         side = "resistance" if fl["level"] > px else "support"
         out.append((uid, side, i, float(fl["level"]), 0,
                     batch_ts.date(), round((fl["level"] / px - 1) * 100, 3),
-                    float(fl["ratio"])))
+                    float(fl["ratio"]), 0.0))
+    # трендовые: rank 20.., level = линия на последнем баре, slope = цена/кал.день
+    for side, key in (("trend_sup", "trend_sup"), ("trend_res", "trend_res")):
+        tl = r.get(key)
+        if tl:
+            lvl_at_last = float(tl["level"])
+            out.append((uid, side, 20, lvl_at_last, int(tl["touches"]),
+                        tl["last"], round((lvl_at_last / px - 1) * 100, 3),
+                        0.0, float(tl["slope_cal"])))
     return out
 
 
@@ -128,13 +144,16 @@ def main() -> int:
 
     data = pd.DataFrame(rows, columns=[
         "instrument_uid", "side", "rank", "level", "touches", "last_touch",
-        "distance_pct", "ratio"])
+        "distance_pct", "ratio", "slope"])
     data["last_touch"] = pd.to_datetime(data["last_touch"]).dt.date
     client.command(DDL)
     client.command(FIB_ALTER)  # миграция живой таблицы без пересоздания
+    client.command(SLOPE_ALTER)
+    client.command(SIDE_ALTER)
     client.insert(TABLE, data,
                   column_names=["instrument_uid", "side", "rank", "level",
-                                "touches", "last_touch", "distance_pct", "ratio"])
+                                "touches", "last_touch", "distance_pct",
+                                "ratio", "slope"])
 
     # снапшот: убираем строки прошлых прогонов (sync — потребители видят сразу)
     client.command(

@@ -23,7 +23,7 @@ _RC = {
 }
 
 _LEVELS_SQL = """
-SELECT side, rank, level, ratio, distance_pct
+SELECT side, rank, level, ratio, distance_pct, slope, last_touch
 FROM market_data_gold.mart_sr_levels FINAL
 WHERE instrument_uid = %(uid)s
 """
@@ -72,7 +72,24 @@ def render_levels_card(client, uid: str, ticker: str, out_path: str, days: int =
             ax.annotate(f"{tag}: {r['level']:.4g}", (xs, r["level"]), color="#ff7383",
                         fontsize=8, va="bottom")
 
-    ax.set_title(f"{ticker} — {days}д, уровни S/R + фибо (зелёный — поддержки, "
+    # наклонные трендовые: level = значение на последнем баре, slope — цена/кал.день
+    last_date = g["bar_date"].iloc[-1]
+    x_end = last_date + pd.Timedelta(days=21)
+    for side, color, lab in (("trend_sup", "#73bf69", "тренд. поддержка"),
+                             ("trend_res", "#ff7383", "тренд. сопротивление")):
+        tl = lv[lv["side"] == side]
+        if tl.empty:
+            continue
+        r = tl.iloc[0]
+        slope = float(r["slope"]) if r["slope"] is not None else 0.0
+        start = max(pd.to_datetime(r["last_touch"]), g["bar_date"].iloc[0])
+        xs_tl = pd.date_range(start, x_end, periods=2)
+        ys_tl = [float(r["level"]) + slope * (d - last_date).days for d in xs_tl]
+        ax.plot(xs_tl, ys_tl, color=color, lw=1.8)
+        ax.annotate(f"{lab}: {ys_tl[-1]:.4g}", (xs_tl[-1], ys_tl[-1]), color=color,
+                    fontsize=8, va="center", fontweight="bold")
+
+    ax.set_title(f"{ticker} — {days}д: S/R + фибо + трендовые (зелёный — поддержки, "
                  f"красный — сопротивления, жёлтый — POC), цена {px:.4g}",
                  fontsize=10, pad=10)
     ax.grid(alpha=0.4)

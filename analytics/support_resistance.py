@@ -27,9 +27,20 @@ sys.path.insert(0, str(ROOT / "src"))
 
 PIVOT_W = 5          # окно фрактала ±5 торговых дней
 CLUSTER_PCT = 0.01   # пивоты ближе 1% сливаются в один уровень
-TOP_LEVELS = 4       # сколько уровней показывать с каждой стороны
+TOP_LEVELS = 4       # сколько уровней показывать с каждой стороны (json-выгрузка)
 FIB_RETRACEMENTS = [0.236, 0.382, 0.5, 0.618, 0.786]
 FIB_EXTENSIONS = [1.272, 1.618]
+
+# Отбор ключевых уровней (ивент-стат на 6 годах дневок, 2026-12-31):
+# отскок от уровня ~ монетка (47-50%), число касаний и «пережитые тесты»
+# не предсказывают разворот; единственный устойчивый паттерн — возраст
+# (свежие <30д отбивают 38-45%, старые >90д — 47-51%). Поэтому ключевой
+# уровень = ближайший СТАРЫЙ непробитый, по одному на сторону + POC.
+AGE_MIN_BARS = 90    # «старый»: первый пивот кластера >= 90 баров назад
+BREAK_TOL = 0.0025   # close за уровнем глубже 0.25% = уровень пробит
+TL_TOL = 0.001       # валидность трендовой: close не ниже линии на 0.1%
+TL_MIN_BARS = 10     # минимальная дистанция пивотов трендовой
+TL_MAX_BARS = 120    # максимальная дистанция пивотов трендовой
 
 
 def load() -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -70,6 +81,202 @@ def pivots(g: pd.DataFrame) -> pd.DataFrame:
         if vals_l[i] == w_l.min():
             lows.append((dates[i], vals_l[i]))
     return pd.DataFrame(highs, columns=["date", "level"]), pd.DataFrame(lows, columns=["date", "level"])
+
+
+def pivot_indices(g: pd.DataFrame) -> tuple[list[int], list[int]]:
+    """Индексы фрактальных максимумов/минимумов (тем же правилом, что pivots())."""
+    vals_h, vals_l = g["high"].values, g["low"].values
+    n = len(g)
+    hi = [i for i in range(PIVOT_W, n - PIVOT_W) if vals_h[i] == vals_h[i - PIVOT_W:i + PIVOT_W + 1].max()]
+    lo = [i for i in range(PIVOT_W, n - PIVOT_W) if vals_l[i] == vals_l[i - PIVOT_W:i + PIVOT_W + 1].min()]
+    return hi, lo
+
+
+def atr_series(g: pd.DataFrame, n: int = 14) -> np.ndarray:
+    tr = np.maximum(g["high"] - g["low"],
+                    np.maximum((g["high"] - g["close"].shift()).abs(),
+                               (g["low"] - g["close"].shift()).abs()))
+    return tr.rolling(n).mean().values
+
+
+def _clusters(values: np.ndarray, idxs: list[int], atr_arr: np.ndarray) -> list[dict]:
+    """Кластеризация пивотов по индексам: level/touches/first_i/last_i."""
+    out: list[dict] = []
+    cur: list[tuple[float, int]] = []
+    for v, i in zip(values, idxs):
+        a = atr_arr[i] if i < len(atr_arr) and not np.isnan(atr_arr[i]) else 0.01 * v
+        tol = max(CLUSTER_PCT * v, 0.5 * a)
+        if cur and abs(v - np.mean([c for c, _ in cur])) <= tol:
+            cur.append((v, i))
+        else:
+            if cur:
+                out.append({"level": float(np.mean([c for c, _ in cur])),
+                            "touches": len(cur), "first_i": cur[0][1], "last_i": cur[-1][1]})
+            cur = [(v, i)]
+    if cur:
+        out.append({"level": float(np.mean([c for c, _ in cur])),
+                    "touches": len(cur), "first_i": cur[0][1], "last_i": cur[-1][1]})
+    return out
+
+
+def select_key_levels(gp: pd.DataFrame) -> tuple[dict | None, dict | None]:
+    """Ключевые уровни: ближайший СТАРЫЙ непробитый с каждой стороны.
+
+    Старый — первый пивот кластера >= AGE_MIN_BARS баров назад; непробитый —
+    с formation до последнего бара ни один close не вышел за уровень глубже
+    BREAK_TOL. Приоритет: старый+непробитый -> непробитый -> ближайший любой
+    (у свежей истории иначе пусто). Возвращает (support, resistance) в формате
+    {level, touches, first_i, last_i} или None.
+    """
+    n = len(gp)
+    closes = gp["close"].values
+    atr_arr = atr_series(gp)
+    hi_i, lo_i = pivot_indices(gp)
+    res_cl = _clusters(gp["high"].values, hi_i, atr_arr)
+    sup_cl = _clusters(gp["low"].values, lo_i, atr_arr)
+
+    def pick(clusters: list[dict], above: bool) -> dict | None:
+        if above:
+            cands = [c for c in clusters if c["level"] > gp["close"].iloc[-1] * 1.005]
+        else:
+            cands = [c for c in clusters if c["level"] < gp["close"].iloc[-1] * 0.995]
+        if not cands:
+            return None
+
+        def broken(c: dict) -> bool:
+            seg = closes[c["first_i"]:]
+            if above:
+                return bool((seg > c["level"] * (1 + BREAK_TOL)).any())
+            return bool((seg < c["level"] * (1 - BREAK_TOL)).any())
+
+        for pred in (lambda c: (n - 1 - c["first_i"]) >= AGE_MIN_BARS and not broken(c),
+                     lambda c: not broken(c),
+                     lambda c: True):
+            good = [c for c in cands if pred(c)]
+            if good:
+                return min(good, key=lambda c: abs(c["level"] - float(gp["close"].iloc[-1])))
+        return None
+
+    return pick(sup_cl, above=False), pick(res_cl, above=True)
+
+
+def trendlines(gp: pd.DataFrame) -> dict:
+    """Наклонные трендовые линии (2-точечные, валидные, не пробитые).
+
+    Поддержка: линия через два последних пивота-минимума, растущая, все close
+    между пивотами и после них — не ниже линии (допуск TL_TOL).
+    Сопротивление — зеркально по пивотам-максимумам (падающая).
+    {'sup': {...} | None, 'res': {...} | None}, где
+      level     — значение линии на последнем баре,
+      slope_cal — наклон в ценах за КАЛЕНДАРНЫЙ день,
+      touches   — 2,
+      last      — дата второго (свежего) пивота,
+      start     — дата первого пивота (откуда рисовать).
+    """
+    closes = gp["close"].values
+    lows = gp["low"].values
+    highs = gp["high"].values
+    dates = pd.to_datetime(gp["bar_date"])
+    n = len(gp)
+    span_days = max((dates.iloc[-1] - dates.iloc[0]).days, 1)
+    bars_per_day = max(n - 1, 1) / span_days  # торговых баров на календарный день
+    hi_i, lo_i = pivot_indices(gp)
+
+    def build(piv_idx: list[int], vals: np.ndarray, up: bool) -> dict | None:
+        for j in range(len(piv_idx) - 1, 0, -1):
+            p2 = piv_idx[j]
+            for i in range(j - 1, -1, -1):
+                p1 = piv_idx[i]
+                if not (TL_MIN_BARS <= p2 - p1 <= TL_MAX_BARS):
+                    continue
+                k = (vals[p2] - vals[p1]) / (p2 - p1)          # цена за бар
+                if (k <= 0) if up else (k >= 0):
+                    continue
+                b = vals[p1] - k * p1
+                line = k * np.arange(n) + b
+                seg_ok = (closes[p1:p2 + 1] >= line[p1:p2 + 1] * (1 - TL_TOL)).all() if up \
+                    else (closes[p1:p2 + 1] <= line[p1:p2 + 1] * (1 + TL_TOL)).all()
+                if not seg_ok:
+                    continue
+                held = (closes[p2:] >= line[p2:] * (1 - TL_TOL)).all() if up \
+                    else (closes[p2:] <= line[p2:] * (1 + TL_TOL)).all()
+                if not held:
+                    continue
+                return {
+                    "level": float(line[-1]),
+                    "slope_cal": float(k / bars_per_day),
+                    "touches": 2,
+                    "last": dates.iloc[p2].date(),
+                    "start": dates.iloc[p1].date(),
+                }
+        return None
+
+    return {"sup": build(lo_i, lows, up=True), "res": build(hi_i, highs, up=False)}
+
+
+def trend_features_series(gp: pd.DataFrame) -> pd.DataFrame:
+    """Point-in-time трендовые фичи для ML: по барам окна.
+
+    На каждый бар t: линия через два последних пивота, подтверждённых К ДАТЕ t
+    (пивот с индексом i известен с бара i+PIVOT_W — look-ahead нет), валидная и
+    не пробитая до t. Колонки: tl_sup_dist (close/line-1), tl_sup_slope
+    (наклон за бар, доля цены), tl_res_dist, tl_res_slope; нет линии — NaN.
+    """
+    closes = gp["close"].values
+    lows = gp["low"].values
+    highs = gp["high"].values
+    n = len(gp)
+    hi_i, lo_i = pivot_indices(gp)
+    out = pd.DataFrame({"tl_sup_dist": np.full(n, np.nan),
+                        "tl_sup_slope": np.full(n, np.nan),
+                        "tl_res_dist": np.full(n, np.nan),
+                        "tl_res_slope": np.full(n, np.nan)})
+    if n < 3 * PIVOT_W + 1:
+        return out
+
+    def feats(piv_idx: list[int], vals: np.ndarray, up: bool) -> tuple[np.ndarray, np.ndarray]:
+        dist = np.full(n, np.nan)
+        slope = np.full(n, np.nan)
+        confirmed = [i for i in piv_idx if i + PIVOT_W <= n - 1]
+        if len(confirmed) < 2:
+            return dist, slope
+        for t in range(2 * PIVOT_W + 1, n):
+            cand = [i for i in confirmed if i + PIVOT_W <= t]
+            if len(cand) < 2:
+                continue
+            # перебираем пары (свежий p2, более старые p1) — как в trendlines():
+            # если свежая пара не валидна (падает/пробита), пробуем старые
+            for p2 in reversed(cand[-4:]):
+                if t - p2 > TL_MAX_BARS:
+                    break  # линия от слишком старого пивота — дальше только старее
+                older = [i for i in cand if i < p2]
+                for p1 in reversed(older):
+                    if p2 - p1 > TL_MAX_BARS:
+                        break  # старше p1 — только дальше
+                    if p2 - p1 < TL_MIN_BARS:
+                        continue
+                    k = (vals[p2] - vals[p1]) / (p2 - p1)
+                    if (k <= 0) if up else (k >= 0):
+                        continue
+                    line_t = vals[p2] + k * (t - p2)
+                    if line_t <= 0:
+                        continue
+                    seg = closes[p1:t + 1]
+                    line = vals[p2] + k * (np.arange(p1, t + 1) - p2)
+                    ok = (seg >= line * (1 - TL_TOL)).all() if up else (seg <= line * (1 + TL_TOL)).all()
+                    if not ok:
+                        continue
+                    dist[t] = closes[t] / line_t - 1
+                    slope[t] = k / float(np.mean(line))
+                    break
+                else:
+                    continue
+                break
+        return dist, slope
+
+    out["tl_sup_dist"], out["tl_sup_slope"] = feats(lo_i, lows, up=True)
+    out["tl_res_dist"], out["tl_res_slope"] = feats(hi_i, highs, up=False)
+    return out
 
 
 def cluster(pl: pd.DataFrame, tol: float) -> pd.DataFrame:
@@ -149,17 +356,27 @@ def levels_for(uid: str, d1: pd.DataFrame, dm: pd.DataFrame) -> dict:
     lo52 = float(g["low"].iloc[-252:].min()) if len(g) > 60 else float(g["low"].min())
     poc = poc_1m(dm, uid)
 
-    res = pd.concat([ph_c.assign(kind="pivot_hi"), pl_c.assign(kind="pivot_lo")])
-    res = res[res["level"] > px * 1.005].sort_values("weight", ascending=False).head(TOP_LEVELS)
-    sup = pd.concat([ph_c.assign(kind="pivot_hi"), pl_c.assign(kind="pivot_lo")])
-    sup = sup[sup["level"] < px * 0.995].sort_values("weight", ascending=False).head(TOP_LEVELS)
+    sup_key, res_key = select_key_levels(gp)
+    tl = trendlines(gp)
+
+    def _rec(c: dict | None) -> dict | None:
+        if c is None:
+            return None
+        return {"level": c["level"], "touches": c["touches"],
+                "last": pd.to_datetime(gp["bar_date"].iloc[c["last_i"]]).date(),
+                "kind": "pivot"}
+
+    res = [r for r in [_rec(res_key)] if r]
+    sup = [r for r in [_rec(sup_key)] if r]
 
     return {
         "price": px, "atr14": atr, "poc_3m": poc,
         "hi_52w": hi52, "lo_52w": lo52,
         "fib": fib_levels(g),
-        "resistance": res[["level", "touches", "last", "kind"]].to_dict("records"),
-        "support": sup[["level", "touches", "last", "kind"]].to_dict("records"),
+        "resistance": res,
+        "support": sup,
+        "trend_sup": tl["sup"],
+        "trend_res": tl["res"],
     }
 
 

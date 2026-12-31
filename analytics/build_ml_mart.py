@@ -86,6 +86,10 @@ CREATE TABLE IF NOT EXISTS {TABLE}
     day_of_week         UInt8,
     month               UInt8,
     last_day_of_month   UInt8,
+    tl_sup_dist         Nullable(Float64),
+    tl_sup_slope        Nullable(Float64),
+    tl_res_dist         Nullable(Float64),
+    tl_res_slope        Nullable(Float64),
     ret_fwd_1d          Nullable(Float64),
     ret_fwd_5d          Nullable(Float64),
     computed_at         DateTime('UTC') DEFAULT now()
@@ -94,6 +98,12 @@ ENGINE = ReplacingMergeTree(computed_at)
 PARTITION BY toYYYYMM(bar_date)
 ORDER BY (instrument_uid, bar_date)
 """
+
+# Трендовые фичи (tl_*) заполняются ПИТОН-проходом add_trend_features
+# (point-in-time линии по подтверждённым пивотам); SQL-INSERT оставляет NULL.
+TL_COLUMNS = ["tl_sup_dist", "tl_sup_slope", "tl_res_dist", "tl_res_slope"]
+TL_ALTERS = [f"ALTER TABLE {TABLE} ADD COLUMN IF NOT EXISTS {c} Nullable(Float64)"
+             for c in TL_COLUMNS]
 
 COLUMNS = """(
     instrument_uid, bar_date,
@@ -263,6 +273,63 @@ def _code_version() -> str:
         return ""
 
 
+def add_trend_features(client, window_days: int, lookback_days: int) -> int:
+    """Заполнить tl_* фичи point-in-time трендовых линий (питон-проход по окну).
+
+    Фичи считаются на расширенной истории (окно + lookback), чтобы пивоты были
+    подтверждены корректно; записываются только строки основного окна.
+    Идемпотентно: ReplacingMergeTree, строка с новым computed_at замещает старую.
+    """
+    import pandas as pd
+
+    sys.path.insert(0, str(ROOT))  # analytics/ лежит рядом с src/
+    import analytics.support_resistance as sr
+
+    all_cols = [c.strip() for c in COLUMNS.strip("()").split(",")] + TL_COLUMNS
+    sel_cols = ", ".join(all_cols)
+
+    min_date = client.query(
+        f"SELECT max(bar_date) - INTERVAL {int(window_days)} DAY FROM market_data.candles_1d"
+    ).result_rows[0][0]
+    ext_min = min_date - pd.Timedelta(days=int(lookback_days))
+
+    candles = client.query_df(
+        "SELECT instrument_uid, bar_date, high, low, close "
+        f"FROM market_data.candles_1d FINAL WHERE bar_date >= '{ext_min:%Y-%m-%d}' "
+        "ORDER BY instrument_uid, bar_date")
+    candles["bar_date"] = pd.to_datetime(candles["bar_date"])
+
+    feats_by_uid: dict[str, pd.DataFrame] = {}
+    for uid, g in candles.groupby("instrument_uid"):
+        g = g.reset_index(drop=True)
+        feats_by_uid[uid] = sr.trend_features_series(g)
+
+    rows = client.query(
+        f"SELECT {sel_cols} FROM {TABLE} FINAL WHERE bar_date >= '{min_date:%Y-%m-%d}'"
+    ).result_rows
+    df = pd.DataFrame(rows, columns=all_cols)
+    df["bar_date"] = pd.to_datetime(df["bar_date"])
+
+    # features выровнены по bar_date -> merge по ключу
+    tl_frames = []
+    for uid, f in feats_by_uid.items():
+        f = f.copy()
+        f.insert(0, "instrument_uid", uid)
+        f.insert(1, "bar_date", candles.loc[candles["instrument_uid"] == uid, "bar_date"].values)
+        tl_frames.append(f[(f["bar_date"] >= pd.Timestamp(min_date))])
+    tl = pd.concat(tl_frames, ignore_index=True) if tl_frames else pd.DataFrame(
+        columns=["instrument_uid", "bar_date", *TL_COLUMNS])
+
+    df = df.drop(columns=TL_COLUMNS).merge(
+        tl, on=["instrument_uid", "bar_date"], how="left")
+    df = df[all_cols]
+    df = df.where(pd.notna(df), None)
+
+    client.insert(TABLE, df, column_names=all_cols)
+    log.info("trend_features_done", rows=len(df))
+    return len(df)
+
+
 def record_run(client, started_at: datetime, status: str, window: int) -> None:
     finished = datetime.now(timezone.utc).replace(microsecond=0)
     client.command(
@@ -304,9 +371,12 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         client.command(DDL)
+        for alter in TL_ALTERS:
+            client.command(alter)
         client.command(sql)
+        n_tl = add_trend_features(client, args.window_days, args.lookback_days)
         cnt = client.query(f"SELECT count(), max(bar_date) FROM {TABLE} FINAL").result_rows[0]
-        log.info("ml_mart_done", rows=cnt[0], max_bar_date=str(cnt[1]))
+        log.info("ml_mart_done", rows=cnt[0], max_bar_date=str(cnt[1]), tl_rows=n_tl)
         record_run(client, started_at, "ok", int(cnt[0]))
         return 0
     except Exception as exc:  # noqa: BLE001 — фиксируем и падаем

@@ -10,7 +10,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from analytics.support_resistance import cluster, pivots  # noqa: E402
+from analytics.support_resistance import cluster, pivots, select_key_levels  # noqa: E402
 from analytics.support_resistance import PIVOT_W  # noqa: E402
 
 
@@ -132,3 +132,107 @@ class TestQuintileSpread:
         d = pd.DataFrame({"score": scores, "ret": target})
         spread = quintile_spread(d, "score", "ret")
         assert spread > 0
+
+
+class TestSelectKeyLevels:
+    """select_key_levels: ближайший СТАРЫЙ непробитый уровень с каждой стороны."""
+
+    def _series(self, prices: list[float]) -> pd.DataFrame:
+        # low/high = close ±1 (как _df), но с полным набором колонок
+        n = len(prices)
+        return pd.DataFrame({
+            "bar_date": pd.date_range("2026-01-01", periods=n, freq="D"),
+            "open": prices,
+            "high": [p + 1 for p in prices],
+            "low": [p - 1 for p in prices],
+            "close": prices,
+        })
+
+    def test_picks_fresh_unbroken_over_old_broken(self):
+        # старый уровень 100 пробит (close провалился ниже), свежий 110 непробитый
+        prices = [100.0] * 60                      # кластер ~100 (старый)
+        prices += list(range(101, 121))            # рост
+        prices += [95.0] * 15                      # ПРОБОЙ 100 вниз
+        prices += list(range(106, 116))            # возврат и рост выше
+        prices += [110.0] * 40                     # кластер ~110 (свежий, непробитый)
+        prices += [115.0] * 10
+        g = self._series(prices)
+        sup, _ = select_key_levels(g)
+        assert sup is not None
+        assert abs(sup["level"] - 110.0) < 2.5     # непробитый 110, а не пробитый 100
+
+    def test_returns_none_when_no_levels_below(self):
+        prices = list(range(100, 260))             # монотонный рост, пивотов нет
+        g = self._series(prices)
+        sup, _ = select_key_levels(g)
+        assert sup is None
+
+
+class TestTrendlines:
+    """trendlines: 2-точечные валидные линии, не пробитые до последнего бара."""
+
+    def _series(self, prices: list[float]) -> pd.DataFrame:
+        n = len(prices)
+        return pd.DataFrame({
+            "bar_date": pd.date_range("2026-01-01", periods=n, freq="D"),
+            "open": prices,
+            "high": [p + 0.5 for p in prices],
+            "low": [p - 0.5 for p in prices],
+            "close": prices,
+        })
+
+    def test_rising_support_found_in_uptrend_with_pullbacks(self):
+        # пилообразный рост: минимумы повышаются -> восходящая линия поддержки
+        prices = []
+        base = 100.0
+        for step in range(6):
+            dip = base - 2.0
+            prices += [dip + 0.2 * k for k in range(8)]      # спад к dip
+            prices += [dip + 3.0 + 1.5 * k for k in range(8)]  # отскок вверх
+            base += 3.0
+        g = self._series(prices)
+        from analytics.support_resistance import trendlines
+        tl = trendlines(g)
+        assert tl["sup"] is not None
+        assert tl["sup"]["slope_cal"] > 0
+
+    def test_no_trendline_in_flat_market(self):
+        prices = [100.0 + (0.3 if i % 10 < 5 else -0.3) for i in range(200)]
+        g = self._series(prices)
+        from analytics.support_resistance import trendlines
+        tl = trendlines(g)
+        # плоский рынок: растущей линии поддержки не должно быть
+        assert tl["sup"] is None
+
+
+class TestTrendFeaturesSeries:
+    def test_features_are_null_without_pivots(self):
+        from analytics.support_resistance import trend_features_series
+        prices = list(range(100, 160))
+        g = pd.DataFrame({
+            "bar_date": pd.date_range("2026-01-01", periods=len(prices), freq="D"),
+            "high": [p + 1 for p in prices],
+            "low": [p - 1 for p in prices],
+            "close": prices,
+        })
+        f = trend_features_series(g)
+        assert f["tl_sup_dist"].isna().all()
+
+    def test_no_lookahead_early_bars_are_nan(self):
+        # до подтверждения двух пивотов (2*PIVOT_W+1 баров) фичи обязаны быть NaN
+        from analytics.support_resistance import PIVOT_W, trend_features_series
+        prices = []
+        base = 100.0
+        for step in range(6):
+            dip = base - 2.0
+            prices += [dip + 0.2 * k for k in range(8)]
+            prices += [dip + 3.0 + 1.5 * k for k in range(8)]
+            base += 3.0
+        g = pd.DataFrame({
+            "bar_date": pd.date_range("2026-01-01", periods=len(prices), freq="D"),
+            "high": [p + 0.5 for p in prices],
+            "low": [p - 0.5 for p in prices],
+            "close": prices,
+        })
+        f = trend_features_series(g)
+        assert f["tl_sup_dist"].iloc[: 2 * PIVOT_W + 1].isna().all()

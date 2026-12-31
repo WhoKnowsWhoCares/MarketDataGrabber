@@ -65,6 +65,9 @@ JOBS: list[Job] = [
         {"PYTHONPATH": "src"}),
     Job("run_signals", "40 1 * * 1-6", ("scripts/run_signals.py",)),
     Job("collect_events", "0 4 * * 0", ("scripts/collect_events.py",)),
+    # пн в 09:30 не нужен: в 09:20 weekly_report уже шлёт сводку + альбом
+    Job("daily_cards", "30 9 * * 2-6", ("scripts/daily_cards.py",),
+        {"PYTHONPATH": "src"}),
     Job("weekly_report", "10 9 * * 1", ("scripts/weekly_report.py",),
         {"PYTHONPATH": "src"}),
 ]
