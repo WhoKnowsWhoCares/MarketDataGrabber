@@ -85,9 +85,15 @@ services:
     restart: unless-stopped
     networks: [mdg-net]
 
-  # Разовые cron-задачи (сбор, витрины, watchdog, дайджест) — exec'ом из cron хоста
+  # Разовые cron-задачи (сбор, витрины, сигналы). Расписание живёт ВНУТРИ
+  # контейнера: scripts/scheduler.py — главный процесс, состояние в logs/
+  # (bind-mount), пропущенные запуски догоняются при старте контейнера
+  # (restart: unless-stopped => контейнер поднимается при загрузке хоста).
   jobs:
-    image: python:3.12-slim
+    build:
+      context: .
+      dockerfile: deploy/Dockerfile.jobs
+    image: mdg-jobs:local
     container_name: mdg-jobs
     profiles: ["jobs"]
     working_dir: /app
@@ -99,10 +105,11 @@ services:
       CLICKHOUSE_HOST: clickhouse
       REDIS_URL: redis://redis:6379/0
       TZ: ${TZ:-Europe/Moscow}
-    command:
-      - sh
-      - -c
-      - pip install --no-cache-dir -e . "httpx[socks]" structlog python-dotenv && sleep infinity
+    command: ["python", "scripts/scheduler.py"]
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+        required: false  # clickhouse в профиле core; если не поднят — job упадёт и повторится
     restart: unless-stopped
     networks: [mdg-net]
   mcp:

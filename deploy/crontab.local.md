@@ -1,11 +1,59 @@
-# MarketDataGrabber LOCAL stack scheduled jobs (host = эта машина, TZ = MSK)
-# Клон прод-расписания deploy/crontab.mdg. Локальный стек: repo dir + docker compose.
-# run_signals ВКЛЮЧЁН: дев-стек доставляет сигналы в Telegram (решено 2026-12-11).
-# Если прод-стек на pc тоже включат — сигналы будут дублироваться, отключить здесь.
-35 0 * * 1-6  cd /home/alexander/Documents/Programming/MarketDataGrabber && docker compose --profile jobs up -d jobs >/dev/null 2>&1 && docker compose --profile jobs exec -T jobs python scripts/increment_candles.py >> logs/increment_candles.log 2>&1  # MDG:auto
-5 1 * * 1-6   cd /home/alexander/Documents/Programming/MarketDataGrabber && docker compose --profile jobs up -d jobs >/dev/null 2>&1 && docker compose --profile jobs exec -T jobs python scripts/run_marts.py >> logs/run_marts.log 2>&1  # MDG:auto
-40 1 * * 1-6  cd /home/alexander/Documents/Programming/MarketDataGrabber && docker compose --profile jobs up -d jobs >/dev/null 2>&1 && docker compose --profile jobs exec -T jobs python scripts/run_signals.py >> logs/run_signals.log 2>&1  # MDG:auto
-35 1 * * 1-6  cd /home/alexander/Documents/Programming/MarketDataGrabber && bash -c 'set -a; source .env; set +a; unset ALL_PROXY HTTP_PROXY HTTPS_PROXY all_proxy http_proxy https_proxy; PYTHONPATH=src .venv/bin/python analytics/build_ml_mart.py >> logs/build_ml_mart.log 2>&1'  # MDG:auto
-15 1 * * 1-6  cd /home/alexander/Documents/Programming/MarketDataGrabber && bash -c 'set -a; source .env; set +a; unset ALL_PROXY HTTP_PROXY HTTPS_PROXY all_proxy http_proxy https_proxy; PYTHONPATH=src .venv/bin/python analytics/build_sr_mart.py >> logs/build_sr_mart.log 2>&1'  # MDG:auto — уровни ДО run_signals (01:40)
-10 9 * * 1     cd /home/alexander/Documents/Programming/MarketDataGrabber && bash -c 'set -a; source .env; set +a; unset ALL_PROXY HTTP_PROXY HTTPS_PROXY all_proxy http_proxy https_proxy; PYTHONPATH=src .venv/bin/python scripts/weekly_report.py >> logs/weekly_report.log 2>&1'  # MDG:auto — еженедельный отчёт: сводка + альбом карточек уровней
-0 4 * * 0     cd /home/alexander/Documents/Programming/MarketDataGrabber && docker compose --profile jobs up -d jobs >/dev/null 2>&1 && docker compose --profile jobs exec -T jobs python scripts/collect_events.py >> logs/collect_events.log 2>&1  # MDG:auto
+# Расписание mdg-jobs (локальный стек)
+
+С **2026-12-31** расписание живёт **внутри контейнера** `mdg-jobs`
+(`scripts/scheduler.py`) — хостовой cron больше не используется.
+
+## Почему
+
+Хостовой cron не догонял пропуски: пока машина спала/выключена, задачи
+просто не выполнялись (плюс root-владение лог-файлом однажды молча сломало
+запуск на 18 дней). Планировщик в контейнере:
+
+- контейнер `restart: unless-stopped` → поднимается при загрузке хоста;
+- состояние в `logs/scheduler_state.json` (bind-mount, переживает
+  пересоздание контейнера);
+- **догон пропущенного**: задача должная, если с последнего УСПЕШНОГО
+  запуска наступило запланированное время — при старте контейнера (или на
+  ближайшем тике, 30 с) пропущенное выполняется;
+- упавшая задача повторяется не чаще чем через 30 минут;
+- вывод задач — в те же `logs/<job>.log`, лог планировщика — `docker logs mdg-jobs`.
+
+## Расписание (TZ = Europe/Moscow, cron «мин час * * день_недели»)
+
+| Job                  | Cron            | Что делает                                   |
+|----------------------|-----------------|----------------------------------------------|
+| increment_candles    | `35 0 * * 1-6`  | догон свечей 1d/1m с T-Invest                |
+| run_marts            | `5 1 * * 1-6`   | gold-витрины (transforms/*.sql)              |
+| build_sr_mart        | `15 1 * * 1-6`  | mart_sr_levels (до run_signals)              |
+| build_ml_mart        | `35 1 * * 1-6`  | mart_ml_features                             |
+| run_signals          | `40 1 * * 1-6`  | детект + доставка сигналов в Telegram        |
+| collect_events       | `0 4 * * 0`     | календарь событий (вс)                       |
+| weekly_report        | `10 9 * * 1`    | еженедельный отчёт: сводка + карточки (пн)   |
+
+Порядок списка в `JOBS` = порядок исполнения при догоне
+(свечи → витрины → уровни → ML → сигналы). `run_signals` ВКЛЮЧЁН:
+дев-стек доставляет сигналы в Telegram (решено 2026-12-11); если прод-стек
+на pc тоже начнёт доставлять — отключить одну из сторон.
+
+## Операции
+
+```bash
+# добавить/поменять job: правка JOBS в scripts/scheduler.py, затем
+docker compose restart jobs
+
+# пересобрать образ (после изменения зависимостей)
+docker compose --profile jobs build jobs
+
+# ручной запуск задачи — как раньше, exec'ом (deps запечены в образ):
+docker compose --profile jobs exec jobs python scripts/run_signals.py
+
+# состояние (когда задача выполнялась в последний раз)
+docker exec mdg-jobs cat logs/scheduler_state.json
+```
+
+## Миграция
+
+Первый старт после миграции «усыновляет» все задачи (`last_status:
+"adopted"`) — накопленное до перехода не догоняется, чтобы не устроить
+лавину повторов. Прод (`pc`, `deploy/crontab.mdg`) по-прежнему на хостовом
+cron — при переносе туда повторить ту же схему.

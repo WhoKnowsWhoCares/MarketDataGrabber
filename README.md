@@ -99,7 +99,7 @@ notebooks/         Jupyter notebooks over ClickHouse (marts, events): `notebooks
 analytics/         ad-hoc analytics scripts: `build_ml_mart.py` (ML feature mart `mart_ml_features`)
 db/                schema.sql, ro_user.sql, apply scripts
 grafana/           datasource provisioning + dashboard as code
-deploy/            crontab.mdg + install_cron.sh
+deploy/            prod crontab.mdg + install_cron.sh; local: Dockerfile.jobs — mdg-jobs runs scripts/scheduler.py in-container (missed runs catch up on container start)
 docs/              SPEC.md, Визуализация.md (chart registry, RU), mockups/
 tests/             pytest (mocked, no live APIs)
 ```

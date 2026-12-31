@@ -99,7 +99,7 @@ notebooks/         Jupyter-ноутбуки поверх ClickHouse (витри�
 analytics/         аналитические скрипты: `build_ml_mart.py` (ML-витрина `mart_ml_features`)
 db/                schema.sql, ro_user.sql, apply-скрипты
 grafana/           provisioning datasource + дашборд (как код)
-deploy/            crontab.mdg + install_cron.sh
+deploy/            прод-crontab.mdg + install_cron.sh; локально: Dockerfile.jobs — mdg-jobs работает как scripts/scheduler.py в контейнере (пропущенные запуски догоняются при старте контейнера)
 docs/              SPEC.md, Визуализация.md, mockups/
 tests/             pytest (моки, без живых API)
 ```

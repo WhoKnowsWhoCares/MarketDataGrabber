@@ -19,13 +19,13 @@ github: https://github.com/WhoKnowsWhoCares/MarketDataGrabber
 | P2 Инкремент+витрины | ✅ done (10-28) | инкремент 1m/1d, события (дивиденды с 2010, экспирации, календарь), фундаментал 54 поля, gold-витрина + DQ |
 | P3 Отчёт | ✅ done (10-28) | дайджест, бот (aiogram3, подписки SQLite, Redis cooldown), Grafana 13 панелей, watchdog |
 | P3.5 MCP | ✅ done (10-29) | FastMCP :8900, 5 read-only инструментов, mdg_ro, ключи (SHA256), mcp_audit |
-| P3.6 Расписание | ✅ done (10-29) | crontab 8 задач (МСК), всё через docker (host python3.12 сломан — `_asyncio` segfault) |
+| P3.6 Расписание | ✅ done (10-29) | crontab 8 задач (МСК), всё через docker (host python3.12 сломан — `_asyncio` segfault). Локально с 12-31: планировщик ВНУТРИ mdg-jobs (scripts/scheduler.py) с догоном пропущенных при старте контейнера, образ mdg-jobs:local с запечёнными deps (deploy/Dockerfile.jobs) |
 | P4 Сигналы | ✅ done (10-29) | 7 типов детекции, дедуп 30 дней, доставка по подпискам, Grafana-аннотации; первый прогон: 5 сигналов доставлено; калибровка по бэктесту 10-29 |
 | P5 Бэктест | ✅ done (10-31) | replay-движок (P5.1), статистика + Telegram-отчёт run_backtest.py (P5.2), калибровка сигналов по 6-летнему бэктесту (P4.3: доставляются ma_cross_up, death_cross, ma_cross_down, rsi_oversold) |
 | P6 Полуавтомат + live | 🔶 in progress | P6.1 sandbox-клиент trade.py + smoke_trade; P6.2 inline-исполнение с Redis-pending (TTL 60с) + guardrails (admin-only, sandbox-only, max lots); P6.3 hourly increment 10-19 МСК пн-сб + hourly run_marts; P6.3b watchdog по торговому календарю; P6.4 redis set(ex=60) + structlog торгового флоу. Осталось: live-стриминг MarketDataStream |
 | P7 Веб | ⬜ | — |
 
-Отклонения от спеки: scheduler-сервис (APScheduler) заменён на host-crontab + mdg-jobs контейнер; лoki/promtail отложены; broadcast сигналов доставляет все sent=0 (самовосстановление). Дашборд: дропдаун инструментов — тикеры (не uid), trading_day в таблице событий скрыт. Календарь trading_day: горизонт TradingSchedules = ровно today..today+13; будущее за горизонтом — производственный календарь РФ (isdayoff.ru), прошедшее — фактические дни из candles_1d (scripts/collect_events.py). GetAssetReports отдаёт только прошедшие факты — будущих дат отчётов в events нет (проверено live 2026-11).
+Отклонения от спеки: scheduler-сервис (APScheduler) заменён на crontab + mdg-jobs контейнер (локальный стек с 2026-12-31 — на scripts/scheduler.py внутри контейнера, с догоном пропусков; прод на pc — по-прежнему host-crontab); лoki/promtail отложены; broadcast сигналов доставляет все sent=0 (самовосстановление). Дашборд: дропдаун инструментов — тикеры (не uid), trading_day в таблице событий скрыт. Календарь trading_day: горизонт TradingSchedules = ровно today..today+13; будущее за горизонтом — производственный календарь РФ (isdayoff.ru), прошедшее — фактические дни из candles_1d (scripts/collect_events.py). GetAssetReports отдаёт только прошедшие факты — будущих дат отчётов в events нет (проверено live 2026-11).
 
 ## Problem Statement
 

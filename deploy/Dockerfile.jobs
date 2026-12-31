@@ -1,0 +1,17 @@
+# mdg-jobs: разовые задачи (сбор, витрины, сигналы) + внутренний планировщик.
+# Зависимости запечены в образ — контейнер стартует сразу, без pip-установки
+# на каждом запуске (раньше command=pip install занимал 30-60 c после старта).
+FROM python:3.12-slim
+
+# git — для записи версии кода в mart_ml_features (_code_version)
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+COPY pyproject.toml README.md ./
+COPY src ./src
+# База (httpx[socks], clickhouse-connect, structlog, ...) + pandas/numpy/matplotlib
+# для analytics/* и weekly_report. croniter не нужен: у scheduler.py свой мэтчер.
+RUN pip install --no-cache-dir -e . pandas numpy matplotlib
