@@ -31,12 +31,12 @@ WHERE instrument_uid = %(uid)s
 _CANDLES_SQL = """
 SELECT bar_date, close, high, low
 FROM market_data.candles_1d
-WHERE instrument_uid = %(uid)s AND bar_date >= today() - 365
+WHERE instrument_uid = %(uid)s AND bar_date >= today() - 90
 ORDER BY bar_date
 """
 
 
-def render_levels_card(client, uid: str, ticker: str, out_path: str, days: int = 365) -> str:
+def render_levels_card(client, uid: str, ticker: str, out_path: str, days: int = 90) -> str:
     """Нарисовать карточку уровней и сохранить PNG. Возвращает путь."""
     g = client.query(_CANDLES_SQL, parameters={"uid": uid}).named_results()
     g = pd.DataFrame(list(g))
