@@ -59,14 +59,14 @@ class Job:
 JOBS: list[Job] = [
     Job("increment_candles", "35 0 * * 1-6", ("scripts/increment_candles.py",)),
     Job("run_marts", "5 1 * * 1-6", ("scripts/run_marts.py",)),
-    Job("build_sr_mart", "15 1 * * 1-6", ("analytics/build_sr_mart.py",),
-        {"PYTHONPATH": "src"}),
     Job("build_ml_mart", "35 1 * * 1-6", ("analytics/build_ml_mart.py",),
         {"PYTHONPATH": "src"}),
     Job("run_signals", "40 1 * * 1-6", ("scripts/run_signals.py",)),
     Job("collect_events", "0 4 * * 0", ("scripts/collect_events.py",)),
-    # пн в 09:30 не нужен: в 09:20 weekly_report уже шлёт сводку + альбом
-    Job("daily_cards", "30 9 * * 2-6", ("scripts/daily_cards.py",),
+    # Уровни перестраиваются РАЗ В НЕДЕЛЮ на выходных (решено 2027-01):
+    # пересборка витрины + альбом карточек в Telegram; сигналы 01:40
+    # работают по последнему снапшоту.
+    Job("weekly_levels", "0 10 * * 6", ("scripts/weekly_levels.py",),
         {"PYTHONPATH": "src"}),
     Job("weekly_report", "10 9 * * 1", ("scripts/weekly_report.py",),
         {"PYTHONPATH": "src"}),

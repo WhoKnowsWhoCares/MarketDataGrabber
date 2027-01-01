@@ -41,6 +41,7 @@ BREAK_TOL = 0.0025   # close за уровнем глубже 0.25% = урове
 TL_TOL = 0.001       # валидность трендовой: close не ниже линии на 0.1%
 TL_MIN_BARS = 10     # минимальная дистанция пивотов трендовой
 TL_MAX_BARS = 120    # максимальная дистанция пивотов трендовой
+LEVEL_WINDOW = 60    # окно построения уровней: 60 торговых дней (решено 2027-01)
 
 # Touch-count зоны (2027-01): уровни = ценовые зоны с максимальным числом
 # дней-касаний (диапазон бара пересекает полосу ±1%). Ловят flip-зоны
@@ -368,7 +369,7 @@ def levels_for(uid: str, d1: pd.DataFrame, dm: pd.DataFrame) -> dict:
     g = d1[d1["instrument_uid"] == uid].reset_index(drop=True)
     px = float(g["close"].iloc[-1])
     atr = atr14(g)
-    gp = g.iloc[-252:]  # пивоты только за последний год: уровни должны быть живыми
+    gp = g.iloc[-LEVEL_WINDOW:]  # окно уровней 60 дней (решено 2027-01, см. sr-evidence)
     tol = max(CLUSTER_PCT * px, 0.5 * atr)
     ph, pl = pivots(gp)
     ph_c, pl_c = cluster(ph, tol), cluster(pl, tol)
