@@ -135,10 +135,9 @@ class TestQuintileSpread:
 
 
 class TestSelectKeyLevels:
-    """select_key_levels: ближайший СТАРЫЙ непробитый уровень с каждой стороны."""
+    """select_key_levels: ближайшая насыщенная touch-count зона с каждой стороны."""
 
     def _series(self, prices: list[float]) -> pd.DataFrame:
-        # low/high = close ±1 (как _df), но с полным набором колонок
         n = len(prices)
         return pd.DataFrame({
             "bar_date": pd.date_range("2026-01-01", periods=n, freq="D"),
@@ -148,24 +147,34 @@ class TestSelectKeyLevels:
             "close": prices,
         })
 
-    def test_picks_fresh_unbroken_over_old_broken(self):
-        # старый уровень 100 пробит (close провалился ниже), свежий 110 непробитый
-        prices = [100.0] * 60                      # кластер ~100 (старый)
-        prices += list(range(101, 121))            # рост
-        prices += [95.0] * 15                      # ПРОБОЙ 100 вниз
-        prices += list(range(106, 116))            # возврат и рост выше
-        prices += [110.0] * 40                     # кластер ~110 (свежий, непробитый)
-        prices += [115.0] * 10
+    def test_saturated_zone_beats_thin_closer_zone(self):
+        # тонкая зона 105 (2 касания) ближе к цене, чем насыщенная 100 (5 касаний):
+        # зона с < 3 касаний не должна стать уровнем
+        prices = [100.0] * 60            # зона 100, много касаний
+        prices += list(range(103, 108))  # транзит
+        prices += [105.0] * 2            # 2 касания зоны 105 — мало
+        prices += [110.0] * 40
         g = self._series(prices)
         sup, _ = select_key_levels(g)
         assert sup is not None
-        assert abs(sup["level"] - 110.0) < 2.5     # непробитый 110, а не пробитый 100
+        assert abs(sup["level"] - 100.0) < 3.0   # насыщенная зона (сетка квантует)
 
-    def test_returns_none_when_no_levels_below(self):
-        prices = list(range(100, 260))             # монотонный рост, пивотов нет
+    def test_returns_none_when_no_saturated_zone_below(self):
+        prices = list(range(100, 400, 6))   # быстрый рост: каждую зону проходят 1-2 дня
         g = self._series(prices)
         sup, _ = select_key_levels(g)
         assert sup is None
+
+    def test_max_touches_wins_within_distance_cap(self):
+        # две насыщенные зоны под ценой: выбирается зона с бОльшим числом касаний,
+        # даже если другая ближе
+        prices = [100.0] * 70            # зона 100: 70 касаний
+        prices += [105.0] * 30           # зона 105: 30 касаний (ближе)
+        prices += [110.0] * 20           # цена ушла выше
+        g = self._series(prices)
+        sup, _ = select_key_levels(g)
+        assert sup is not None
+        assert abs(sup["level"] - 100.0) < 2.0   # 70 касаний > 30
 
 
 class TestTrendlines:

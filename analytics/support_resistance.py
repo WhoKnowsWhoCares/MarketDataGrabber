@@ -42,6 +42,17 @@ TL_TOL = 0.001       # валидность трендовой: close не ни�
 TL_MIN_BARS = 10     # минимальная дистанция пивотов трендовой
 TL_MAX_BARS = 120    # максимальная дистанция пивотов трендовой
 
+# Touch-count зоны (2027-01): уровни = ценовые зоны с максимальным числом
+# дней-касаний (диапазон бара пересекает полосу ±1%). Ловят flip-зоны
+# (уровень, трогавшийся с обеих сторон), которые фрактальные пивоты ±5д
+# пропускают: кейс SBER 2022-10, уровень 135 (13 дней касаний в окне,
+# из них подходы снизу в авг + тест сверху в сен) — пивоты дали 129.6.
+ZONE_BAND = 0.01       # полоса касания зоны ±1%
+ZONE_MIN_TOUCHES = 3   # минимум дней-касаний, чтобы зона стала уровнем
+ZONE_STEP = 1.005      # шаг сетки: +0.5% (локализация центра зоны)
+KEY_SIDE_GAP = 0.005   # зона должна отстоять от цены минимум на 0.5%
+KEY_DIST_CAP = 0.20    # радиус поиска значимой зоны: ±20% от цены
+
 
 def load() -> tuple[pd.DataFrame, pd.DataFrame]:
     from mdgrabber.ch import get_client
@@ -119,45 +130,54 @@ def _clusters(values: np.ndarray, idxs: list[int], atr_arr: np.ndarray) -> list[
     return out
 
 
-def select_key_levels(gp: pd.DataFrame) -> tuple[dict | None, dict | None]:
-    """Ключевые уровни: ближайший СТАРЫЙ непробитый с каждой стороны.
+def touch_zones(gp: pd.DataFrame, min_touches: int = ZONE_MIN_TOUCHES) -> list[dict]:
+    """Зоны поддержки/сопротивления по числу дней-касаний.
 
-    Старый — первый пивот кластера >= AGE_MIN_BARS баров назад; непробитый —
-    с formation до последнего бара ни один close не вышел за уровень глубже
-    BREAK_TOL. Приоритет: старый+непробитый -> непробитый -> ближайший любой
-    (у свежей истории иначе пусто). Возвращает (support, resistance) в формате
+    Сетка уровней с шагом +1% от минимума окна; касание = диапазон бара
+    пересекает полосу ±1% вокруг уровня. Зоны с касаниями < min_touches
+    отбрасываются, близкие (в пределах 2 зон) прореживаются NMS по максимуму
+    касаний. Возвращает [{level, touches, first_i, last_i}].
+    """
+    lows, highs = gp["low"].values, gp["high"].values
+    n = len(gp)
+    grid: list[dict] = []
+    lvl = float(np.min(lows))
+    while lvl <= float(np.max(highs)):
+        band_lo, band_hi = lvl * (1 - ZONE_BAND), lvl * (1 + ZONE_BAND)
+        mask = (highs >= band_lo) & (lows <= band_hi)
+        t = int(mask.sum())
+        if t >= min_touches:
+            first = int(np.argmax(mask))
+            last = n - 1 - int(np.argmax(mask[::-1]))
+            grid.append({"level": float(lvl), "touches": t,
+                         "first_i": first, "last_i": last})
+        lvl *= ZONE_STEP
+    # NMS: сильнейшая зона подавляет соседей в радиусе двух полос
+    grid.sort(key=lambda z: (-z["touches"], z["level"]))
+    zones: list[dict] = []
+    for z in grid:
+        if all(abs(z["level"] / a["level"] - 1) >= 2 * ZONE_BAND for a in zones):
+            zones.append(z)
+    return zones
+
+
+def select_key_levels(gp: pd.DataFrame) -> tuple[dict | None, dict | None]:
+    """Ключевые уровни: насыщенная touch-count зона в радиусе ±20% от цены.
+
+    Уровни = ценовые зоны с наибольшим числом дней-касаний в окне
+    (см. touch_zones); на каждой стороне цены берётся зона с МАКСИМУМОМ
+    касаний в радиусе KEY_DIST_CAP (ничья — ближайшая к цене).
+    Возвращает (support, resistance) в формате
     {level, touches, first_i, last_i} или None.
     """
-    n = len(gp)
-    closes = gp["close"].values
-    atr_arr = atr_series(gp)
-    hi_i, lo_i = pivot_indices(gp)
-    res_cl = _clusters(gp["high"].values, hi_i, atr_arr)
-    sup_cl = _clusters(gp["low"].values, lo_i, atr_arr)
-
-    def pick(clusters: list[dict], above: bool) -> dict | None:
-        if above:
-            cands = [c for c in clusters if c["level"] > gp["close"].iloc[-1] * 1.005]
-        else:
-            cands = [c for c in clusters if c["level"] < gp["close"].iloc[-1] * 0.995]
-        if not cands:
-            return None
-
-        def broken(c: dict) -> bool:
-            seg = closes[c["first_i"]:]
-            if above:
-                return bool((seg > c["level"] * (1 + BREAK_TOL)).any())
-            return bool((seg < c["level"] * (1 - BREAK_TOL)).any())
-
-        for pred in (lambda c: (n - 1 - c["first_i"]) >= AGE_MIN_BARS and not broken(c),
-                     lambda c: not broken(c),
-                     lambda c: True):
-            good = [c for c in cands if pred(c)]
-            if good:
-                return min(good, key=lambda c: abs(c["level"] - float(gp["close"].iloc[-1])))
-        return None
-
-    return pick(sup_cl, above=False), pick(res_cl, above=True)
+    px = float(gp["close"].iloc[-1])
+    zones = touch_zones(gp)
+    lo_cap, hi_cap = px * (1 - KEY_DIST_CAP), px * (1 + KEY_DIST_CAP)
+    below = [z for z in zones if lo_cap <= z["level"] < px * (1 - KEY_SIDE_GAP)]
+    above = [z for z in zones if px * (1 + KEY_SIDE_GAP) < z["level"] <= hi_cap]
+    sup = max(below, key=lambda z: (z["touches"], z["level"])) if below else None
+    res = min(above, key=lambda z: (-z["touches"], z["level"])) if above else None
+    return sup, res
 
 
 def trendlines(gp: pd.DataFrame) -> dict:
