@@ -101,7 +101,7 @@ def record_run(client, started_at: datetime, status: str, rows: int) -> None:
 
 
 def rows_for(uid: str, d1: pd.DataFrame, dm: pd.DataFrame, batch_ts: datetime) -> list[tuple]:
-    """POC + ключевой уровень с каждой стороны (старый непробитый) + фибо + трендовые."""
+    """POC + ключевые touch-зоны (S/R, максимум касаний в ±20%)."""
     r = sr.levels_for(uid, d1, dm)
     px = r["price"]
     out = []
@@ -112,20 +112,6 @@ def rows_for(uid: str, d1: pd.DataFrame, dm: pd.DataFrame, batch_ts: datetime) -
         for i, lv in enumerate(r[key][:TOP_N], start=1):
             out.append((uid, side, i, float(lv["level"]), int(lv["touches"]),
                         lv["last"], round((lv["level"] / px - 1) * 100, 3), 0.0, 0.0))
-    # фибо: rank 10.. — после ключевых уровней; side — по положению к текущей цене
-    for i, fl in enumerate(r.get("fib", []), start=10):
-        side = "resistance" if fl["level"] > px else "support"
-        out.append((uid, side, i, float(fl["level"]), 0,
-                    batch_ts.date(), round((fl["level"] / px - 1) * 100, 3),
-                    float(fl["ratio"]), 0.0))
-    # трендовые: rank 20.., level = линия на последнем баре, slope = цена/кал.день
-    for side, key in (("trend_sup", "trend_sup"), ("trend_res", "trend_res")):
-        tl = r.get(key)
-        if tl:
-            lvl_at_last = float(tl["level"])
-            out.append((uid, side, 20, lvl_at_last, int(tl["touches"]),
-                        tl["last"], round((lvl_at_last / px - 1) * 100, 3),
-                        0.0, float(tl["slope_cal"])))
     return out
 
 

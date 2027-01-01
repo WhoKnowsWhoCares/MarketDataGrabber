@@ -82,8 +82,8 @@ def week_summary(client, instruments: dict[str, dict]) -> str:
         lines.append(f"🔔 Сигналы за 7 дней: {sig}")
     else:
         lines.append("🔔 Сигналов за 7 дней не было.")
-    lines.append("")
-    lines.append("Карточки уровней — в альбоме ниже (S/R — пивоты, FIB — фибо, POC — жёлтый пунктир).")
+    lines.append("") 
+    lines.append("Карточки уровней — в альбоме ниже (зоны 60д: зелёный — поддержка, красный — сопротивление, POC — жёлтый).")
     return "\n".join(lines)
 
 
