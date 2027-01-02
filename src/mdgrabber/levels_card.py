@@ -35,16 +35,47 @@ WHERE instrument_uid = %(uid)s AND bar_date >= today() - 90
 ORDER BY bar_date
 """
 
+# События календаря за период карточки: события инструмента (дивиденд,
+# отчёт, экспирация) + рыночные макро (ЦБ РФ, FOMC). trading_day — шум.
+_EVENTS_SQL = """
+SELECT expected_date, event_type, JSONExtractString(payload, 'name') AS name
+FROM market_data.events FINAL
+WHERE expected_date >= today() - 90 AND expected_date <= today()
+  AND event_type != 'trading_day'
+  AND (instrument_uid = %(uid)s OR instrument_uid IN ('macro:ru:cbr', 'macro:us:fomc'))
+ORDER BY expected_date
+"""
+
+_EV_LABEL = {"dividend": "див", "report": "отчёт", "expiry": "эксп"}
+
 
 def render_levels_card(client, uid: str, ticker: str, out_path: str, days: int = 90) -> str:
     """Нарисовать карточку уровней и сохранить PNG. Возвращает путь."""
     g = client.query(_CANDLES_SQL, parameters={"uid": uid}).named_results()
     g = pd.DataFrame(list(g))
     lv = pd.DataFrame(list(client.query(_LEVELS_SQL, parameters={"uid": uid}).named_results()))
+    ev = pd.DataFrame(list(client.query(_EVENTS_SQL, parameters={"uid": uid}).named_results()))
     if g.empty:
         raise ValueError(f"{ticker}: нет свечей")
     g["bar_date"] = pd.to_datetime(g["bar_date"])
     px = float(g["close"].iloc[-1])
+    d0, d1 = g["bar_date"].iloc[0], g["bar_date"].iloc[-1]
+
+    # события календаря в периоде карточки: тип -> вертикальный пунктир
+    ev_labels: dict = {}
+    if not ev.empty:
+        for _, r in ev.iterrows():
+            dt = pd.to_datetime(r["expected_date"])
+            if not (d0 <= dt <= d1):
+                continue
+            lab = _EV_LABEL.get(r["event_type"])
+            if lab is None and r["event_type"] == "macro":
+                nm = str(r.get("name") or "")
+                lab = "ЦБ РФ" if "ЦБ" in nm else ("ФРС" if "FOMC" in nm else "макро")
+            if lab:
+                ev_labels.setdefault(dt, [])
+                if lab not in ev_labels[dt]:
+                    ev_labels[dt].append(lab)
 
     plt.rcParams.update(_RC)
     fig, ax = plt.subplots(figsize=(12, 6.5), dpi=140)
@@ -75,6 +106,19 @@ def render_levels_card(client, uid: str, ticker: str, out_path: str, days: int =
     ax.set_title(f"{ticker} — {days}д: уровни (touch-зоны 60д, зелёный — поддержка, "
                  f"красный — сопротивление, жёлтый — POC), цена {px:.4g}",
                  fontsize=10, pad=10)
+
+    # события календаря: вертикальный пунктир с подписью типа (разные высоты при наложении)
+    if ev_labels:
+        ax.plot([], [], color="#c792ea", lw=1.0, ls="--", label="события календаря")
+        heights = [0.97, 0.92, 0.87, 0.82, 0.77]
+        for k, (dt, labs) in enumerate(sorted(ev_labels.items())):
+            ax.axvline(dt, color="#c792ea", lw=1.0, ls="--", alpha=0.9)
+            lab = "+".join(labs)
+            xt = dt  # get_xaxis_transform: x в координатах данных, y — в долях оси
+            ax.text(xt, heights[k % len(heights)], lab, transform=ax.get_xaxis_transform(),
+                    color="#c792ea", fontsize=7.5, ha="center", va="top", rotation=90,
+                    fontweight="bold",
+                    bbox=dict(facecolor="#11151c", alpha=0.85, lw=0))
     ax.grid(alpha=0.4)
     fig.autofmt_xdate(rotation=30)
     fig.tight_layout()
